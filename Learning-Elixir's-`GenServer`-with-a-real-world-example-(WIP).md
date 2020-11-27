@@ -1,0 +1,302 @@
+I started learning Elixir a few months ago, mostly through hacking on a new project. I've had _Elixir in Action_ on my to-do list for a while, and finally got around to reading it this week.
+
+One of Elixir's most powerful features is its `GenServer` behaviour. (TODO: describe GenServers in more detail)
+
+While learning about GenServers, I found many of the examples to be a bit contrived. I wanted to understand how GenServers are being used "out in the wild", so I turned to one of my favorite Elixir open-source repos: plausible/analytics.
+
+To start off, I'm going to go through one of the simpler GenServers in their repo: https://github.com/plausible/analytics/blob/master/lib/plausible/event/write_buffer.ex
+
+At a high level, this server allows Plausible to insert large quantities of events into the database in batches, rather than doing an insertion for each individual event. (This seems particularly important for a product like Plausible's, where they are potentially ingesting thousands of events per second!)
+
+At the code level, what this process is doing is essentially:
+- ingesting events via the `insert/1` method
+- adding them to a `buffer` in the process's internal state, represented by a list (i.e. `[]`)
+- "flushing" the buffer every 5 seconds, or if it reaches its capacity of 10,000 events — whichever comes first
+  - where "flushing" means saving all the data to a database (in this case, ClickHouse)
+
+Before we jump into it, here's the full module, with some minor stylistic tweaks and annotations I've added myself for some additional context:
+
+```elixir
+defmodule Plausible.Event.WriteBuffer do
+  use GenServer
+  require Logger
+
+  @flush_interval_ms 5_000
+  @max_buffer_size 10_000
+
+  # Client
+
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, [], name: __MODULE__)
+  end
+
+  def insert(event) do
+    GenServer.cast(__MODULE__, {:insert, event})
+
+    {:ok, event}
+  end
+
+  def flush() do
+    GenServer.call(__MODULE__, :flush, :infinity)
+
+    :ok
+  end
+
+  # Server (callbacks)
+
+  @impl true
+  def init(buffer) do
+    Process.flag(:trap_exit, true)
+    timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:ok, %{buffer: buffer, timer: timer}}
+  end
+
+  @impl true
+  def handle_cast({:insert, event}, %{buffer: buffer, timer: timer} = _state) do
+    new_buffer = [event | buffer]
+
+    if length(new_buffer) >= @max_buffer_size do
+      Logger.info("Buffer full, flushing to disk")
+      Process.cancel_timer(timer)
+      do_flush(new_buffer)
+      new_timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+      {:noreply, %{buffer: [], timer: new_timer}}
+    else
+      {:noreply, %{state | buffer: new_buffer}}
+    end
+  end
+
+  @impl true
+  def handle_info(:tick, %{buffer: buffer} = _state) do
+    do_flush(buffer)
+    timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:noreply, %{buffer: [], timer: timer}}
+  end
+
+  @impl true
+  def handle_call(:flush, _from, %{buffer: buffer, timer: timer} = _state) do
+    Process.cancel_timer(timer)
+    do_flush(buffer)
+    new_timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:reply, nil, %{buffer: [], timer: new_timer}}
+  end
+
+  @impl true
+  def terminate(_reason, %{buffer: buffer} = _state) do
+    Logger.info("Flushing event buffer before shutdown...")
+    do_flush(buffer)
+  end
+
+  # Private/utility methods
+
+  defp do_flush(buffer) do
+    case buffer do
+      [] ->
+        nil
+
+      events ->
+        Logger.info("Flushing #{length(events)} events")
+        events = Enum.map(events, &(Map.from_struct(&1) |> Map.delete(:__meta__)))
+        Plausible.ClickhouseRepo.insert_all(Plausible.ClickhouseEvent, events)
+    end
+  end
+end
+```
+
+The Client APIs are mostly boilerplate, so let's start off with where the core of the logic actually lives: in the GenServer callbacks.
+
+## The GenServer callbacks
+
+The callbacks implemented in this particular module are:
+- `init/1` (required) - invoked when the server is started, and sets the initial state
+- `handle_cast/2` - invoked when `GenServer.cast/2` is called, to handle asynchronous messages
+- `handle_call/3` - invoked when `GenServer.call/3` is called, to handle synchronous messages
+  - `GenServer.call/3` will block until a reply is received (unless the call times out or nodes are disconnected)
+- `handle_info/2` - invoked to handle all other messages (i.e. outside of those triggered by `GenServer.call/3` and `GenServer.cast/2`)
+  - e.g. messages/events handled internally within the GenServer
+- `terminate/2` - invoked when the GenServer is about to exit
+
+Let's go through each one :)
+
+### The `init/1` callback
+
+The `init/1` callback is invoked when the GenServer is started, and handles setting the initial state.
+
+Here's the method definition from above:
+
+```elixir
+  @impl true
+  def init(buffer) do
+    Process.flag(:trap_exit, true)
+    timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:ok, %{buffer: buffer, timer: timer}}
+  end
+```
+
+The first line of this method (`Process.flag(:trap_exit, true)`) sets us up to "trap exists". This allows us to handle any "clean-up" tasks before the process terminates, in the `terminate/2` callback. (We'll discuss this below!)
+
+From _Elixir in Action_:
+
+> "Graceful termination of a GenServer worker involves invoking the terminate/2 callback, but only if the worker process is trapping exits. Therefore, if you want to do some cleanup from a GenServer process, make sure you set up an exit trap from an init/1 callback."
+
+Next, we set up a timer to run the `:tick` event in 5 seconds (`@flush_interval_ms == 5_000`). As we'll see below, this `:tick` event also calls itself recursively, so that it effectively runs every 5 seconds while the server is alive. (That explains why it's called "tick"!)
+
+Finally, we store the initial `buffer` (in this case, an empty list, i.e. `[]`) and the `timer` in the internal state. 
+
+### The `handle_cast/2` callback
+
+The `handle_cast/2` callback is invoked when `GenServer.cast/2` is called, to handle asynchronous messages.
+
+Here's the method definition from above:
+
+```elixir
+  @impl true
+  def handle_cast({:insert, event}, %{buffer: buffer, timer: timer} = _state) do
+    new_buffer = [event | buffer]
+
+    if length(new_buffer) >= @max_buffer_size do
+      Logger.info("Buffer full, flushing to disk")
+      Process.cancel_timer(timer)
+      do_flush(new_buffer)
+      new_timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+      {:noreply, %{buffer: [], timer: new_timer}}
+    else
+      {:noreply, %{state | buffer: new_buffer}}
+    end
+  end
+```
+
+All this is doing is:
+- Inserting a new event into the internal state's `buffer`, by prepending it to the list
+- Checking if the buffer has reached capacity, and if so, 
+  - cancels the current timer to prevent the next automatic `flush` from happening
+  - performs the `flush` operation manually with `do_flush/1`
+  - sets up a new timer which will trigger the next automatic `flush` in 5 seconds
+  - resets the internal state's `buffer` to an empty list, and updates the timer as well
+- If the buffer is not at capacity, it simply updates the internal state's `buffer`
+
+The reason this is handled in a `handle_cast/2` callback rather than a `handle_call/3` callback is so that the client can execute this asynchronously, without blocking on the completion of a potential `do_flush/1` method invocation. (As we'll see below, the "flushing"/saving of 10,000 events is a potentially expensive operation that could take a few seconds to complete.)
+
+Let's take a quick look at the `do_flush/1` method to see what's going on there:
+
+```elixir
+  defp do_flush(buffer) do
+    case buffer do
+      [] ->
+        nil
+
+      events ->
+        Logger.info("Flushing #{length(events)} events")
+        events = Enum.map(events, &(Map.from_struct(&1) |> Map.delete(:__meta__)))
+        Plausible.ClickhouseRepo.insert_all(Plausible.ClickhouseEvent, events)
+    end
+  end
+```
+
+This method is just standard Elixir. All it's doing is taking the events in the buffer, formatting them into plain maps (rather than structs), and then persisting them to the database (ClickHouse). (If we wanted a slightly more explicit name for this method, we could call it something like `save_to_clickhouse/1` instead.) 
+
+(TODO: add the code below as a footnote?)
+
+Note that if we wanted to save some whitespace, this could also be written like:
+
+```elixir
+  defp do_flush([]), do: nil
+
+  defp do_flush(events) do
+    Logger.info("Flushing #{length(events)} events")
+    events = Enum.map(events, &(Map.from_struct(&1) |> Map.delete(:__meta__)))
+    Plausible.ClickhouseRepo.insert_all(Plausible.ClickhouseEvent, events)
+  end
+```
+
+Hooray for pattern matching!
+
+### The `handle_call/3` callback
+
+The `handle_call/3` callback is invoked when `GenServer.call/3` is called, to handle synchronous messages. Note that `GenServer.call/3` will block until a reply is received (unless the call times out or nodes are disconnected).
+
+Here's the method definition from above:
+
+```elixir
+  @impl true
+  def handle_call(:flush, _from, %{buffer: buffer, timer: timer} = _state) do
+    Process.cancel_timer(timer)
+    do_flush(buffer)
+    new_timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:reply, nil, %{buffer: [], timer: new_timer}}
+  end
+```
+
+This code looks quite similar to the logic above, in the `handle_cast/2` callback. In this case, we're allow the `:flush` event to be called manually, which takes whatever is currently in the state's `buffer` and saves it to the database (in the `do_flush/1` method). Once again, the `buffer` is reset to an empty list, and `timer` is reset as well.
+
+### The `handle_info/2` callback
+
+The `handle_info/2` callback is invoked to handle all other messages (i.e. outside of those triggered by `GenServer.call/3` and `GenServer.cast/2`). In our case, we use it to handle messages passed around internally within the GenServer itself.
+
+Here's the method definition from above:
+
+```elixir
+  @impl true
+  def handle_info(:tick, %{buffer: buffer} = _state) do
+    do_flush(buffer)
+    timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:noreply, %{buffer: [], timer: timer}}
+  end
+```
+
+The `:tick` handles flushing the events in our `buffer` at a regular interval. (In this case, every 5 seconds.)
+
+It does this by recursively calling itself with `Process.send_after(self(), :tick, @flush_interval_ms)`
+
+### The `terminate/2` callback
+
+This callback is invoked when the server is about to exit, and can handle any clean-up tasks.
+
+(Note: If part of a supervision tree, a GenServer will receive an exit signal when the tree is shutting down.)
+
+Here's the method definition from above:
+
+```elixir
+  @impl true
+  def terminate(_reason, %{buffer: buffer} = _state) do
+    Logger.info("Flushing event buffer before shutdown...")
+    do_flush(buffer)
+  end
+```
+
+By trapping exists in the `init/1` callback above, we can ensure that before this GenServer process terminates, we flush anything that's left in our `buffer`. Otherwise, we might end up in a situation where the process is terminated before some of the events in memory don't have a chance to get saved to the database, and would be lost.
+
+## The GenServer Client APIs
+
+The APIs exposed to the client are mostly boilerplate, and pretty straightforward:
+
+```elixir
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, [], name: __MODULE__)
+  end
+
+  def insert(event) do
+    GenServer.cast(__MODULE__, {:insert, event})
+
+    {:ok, event}
+  end
+
+  def flush() do
+    GenServer.call(__MODULE__, :flush, :infinity)
+
+    :ok
+  end
+```
+
+TODO: 
+- explain `__MODULE__`
+- explain named processes
+- explain how the applications starts the GenServer, and link to the code?
