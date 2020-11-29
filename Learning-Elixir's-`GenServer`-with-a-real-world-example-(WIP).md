@@ -143,7 +143,7 @@ Here's the method definition from above:
   end
 ```
 
-The first line of this method (`Process.flag(:trap_exit, true)`) sets us up to "trap exists". This allows us to handle any "clean-up" tasks before the process terminates, in the `terminate/2` callback. (We'll discuss this below!)
+The first line of this method (`Process.flag(:trap_exit, true)`) sets us up to "trap exits". This allows us to handle any "clean-up" tasks before the process terminates, in the `terminate/2` callback. (We'll discuss this below!)
 
 From _Elixir in Action_:
 
