@@ -296,7 +296,14 @@ The APIs exposed to the client are mostly boilerplate, and pretty straightforwar
   end
 ```
 
-TODO: 
-- explain `__MODULE__`
-- explain named processes
-- explain how the applications starts the GenServer, and link to the code?
+Let's break it down!
+
+The most confusing thing going on here is probably the `start_link/1` method — once we understand the code here, the rest should more or less fall into place.
+
+As you might guess, the `start_link/1` method is responsible for, well, starting the GenServer process. All it's doing is calling `start_link/3` on `GenServer` itself, with a few strange arguments:
+
+- `__MODULE__`, which is simply an alias for the module itself (in this case, `Plausible.Event.WriteBuffer`). This first argument passes the `Plausible.Event.WriteBuffer` in as the callback module, so that we can use the server callbacks we implemented above when certain messages are passed to the server process via `GenServer.call` and `GenServer.cast`.
+  - Note that calling `GenServer.start_link(Plausible.Event.WriteBuffer, [], name: Plausible.Event.WriteBuffer)` would result in identical behavior. The main advantage of using `__MODULE__` is if we decide to rename the module, we only have to update it in one place.
+- An empty list (i.e. `[]`) is passed in as the second argument. This is passed to our `init/1` callback as the default `buffer`.
+- The last argument is a keyword list of options. In this case, we're assigning the process a name with `name: __MODULE__` (which is the same as `name: Plausible.Event.WriteBuffer`). This allows us to pass messages to the GenServer using the module name (i.e `GenServer.call(__MODULE__, message, timeout)`/`GenServer.cast(__MODULE__, message)`). Otherwise, after starting the GenServer, we would have to keep a reference to its process ID (or "PID", which is returned in the `start_link/1` method), and then pass it in explicitly.
+
