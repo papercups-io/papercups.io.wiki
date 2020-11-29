@@ -6,6 +6,8 @@ While learning about GenServers, I found many of the examples to be a bit contri
 
 To start off, I'm going to go through one of the simpler GenServers in their repo: https://github.com/plausible/analytics/blob/master/lib/plausible/event/write_buffer.ex
 
+(TODO: should we update the links to not point at master, in case things change?)
+
 At a high level, this server allows Plausible to insert large quantities of events into the database in batches, rather than doing an insertion for each individual event. (This seems particularly important for a product like Plausible's, where they are potentially ingesting thousands of events per second!)
 
 At the code level, what this process is doing is essentially:
@@ -24,7 +26,7 @@ defmodule Plausible.Event.WriteBuffer do
   @flush_interval_ms 5_000
   @max_buffer_size 10_000
 
-  # Client
+  # Client APIs
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, [], name: __MODULE__)
@@ -307,3 +309,76 @@ As you might guess, the `start_link/1` method is responsible for, well, starting
 - An empty list (i.e. `[]`) is passed in as the second argument. This is passed to our `init/1` callback as the default `buffer`.
 - The last argument is a keyword list of options. In this case, we're assigning the process a name with `name: __MODULE__` (which is the same as `name: Plausible.Event.WriteBuffer`). This allows us to pass messages to the GenServer using the module name (i.e `GenServer.call(__MODULE__, message, timeout)`/`GenServer.cast(__MODULE__, message)`). Otherwise, after starting the GenServer, we would have to keep a reference to its process ID (or "PID", which is returned in the `start_link/1` method), and then pass it in explicitly.
 
+GenServer also has a method called simply `start/3`, which takes the same arguments as `start_link/3` — the only difference is that it "links" the GenServer process to the current process, which is useful when we want to start the GenServer as part of a "supervision tree". By starting a process with `start_link` under a `Supervisor`, it allows the application to monitor the process for any errors/crashes, and automatically restart the process if necessary.
+
+In practice, this is how the process is started: https://github.com/plausible/analytics/blob/master/lib/plausible/application.ex
+
+Here's the relevant code below:
+
+```elixir
+defmodule Plausible.Application do
+  use Application
+
+  def start(_type, _args) do
+    children = [
+      # ...
+      Plausible.Event.WriteBuffer,
+      # ...
+    ]
+
+    opts = [strategy: :one_for_one, name: Plausible.Supervisor]
+    # ...
+    Supervisor.start_link(children, opts)
+  end
+  
+  # ...
+end
+```
+
+GenServer's `start_link/3` method is what enables us to start the process under this `Supervisor`.
+
+Hopefully at this point, we have a pretty good understanding of what's going on in `Plausible.Event.WriteBuffer.start_link/1`! Now all that's left to cover are the two methods exposed in our client API: `insert/1` and `flush/0`
+
+One last time, here's the `insert/1` method:
+
+```elixir
+  def insert(event) do
+    GenServer.cast(__MODULE__, {:insert, event})
+
+    {:ok, event}
+  end
+```
+
+Here we see that all this is doing is taking an `event` and sending an asynchronous message to our GenServer via the `cast/2` method. (Since we're using `cast/2` here instead of `call/3`, we know that this is a non-blocking call which will return immediately, regardless of what happens in the callback.)
+
+The first argument of `GenServer.cast/2` takes a process ID (i.e. PID) or a registered server name. In this case, we set the name to `__MODULE__` in the 3rd argument of our `GenServer.start_link/3` above, which is why we're using that here. (This is a very common practice with GenServers.)
+
+The second argument is the "message" we want to send, often in the form of a tuple or an atom. Here we're sending `{:insert, event}`, which will be handled in the `handle_cast({:insert, event}, ...)` callback discussed above.
+
+Since we don't wait for a return value, the `insert/1` method just returns an echo of the event that was passed in, in the form of `{:ok, event}`.
+
+We're almost done! Let's take a look at the `flush/0` method:
+
+```elixir
+  def flush() do
+    GenServer.call(__MODULE__, :flush, :infinity)
+
+    :ok
+  end
+```
+
+This is quite similar to what we saw in `insert/1`. The only differences are:
+- `GenServer.call/3`, unlike `GenServer.cast/2`, blocks the process until the callback completes. So if the `:flush` event ends up taking 10 seconds to execute, the `flush/0` method will not return `:ok` until 10 seconds.
+- `call/3` takes a third argument, which we see here is `:infinity`. This represents the maximum amount of time we allow the method to take before a timeout error occurs. By default, this is set to `5_000`, or 5 seconds. By passing in `:infinity`, we're allowing the process to take as long as it needs to complete.
+
+Let's take one last look at the full module definition, to double check that we understand everything that's going on. I've added some comments in the code to help out a bit :)
+
+```elixir
+TODO: copy code from above with annotations
+```
+
+Here's the GenServer being used in the wild: https://github.com/plausible/analytics/blob/d27dad729904a4b38350259f9c460d8c78047f25/lib/plausible_web/controllers/api/external_controller.ex#L111
+
+As we can see, this controller defines the logic for the `POST /api/event` endpoint.
+
+TODO: how much more of an explanation is necessary?
