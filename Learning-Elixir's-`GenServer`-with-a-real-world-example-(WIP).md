@@ -16,6 +16,9 @@ At the code level, what this process is doing is essentially:
 - "flushing" the buffer every 5 seconds, or if it reaches its capacity of 10,000 events — whichever comes first
   - where "flushing" means saving all the data to a database (in this case, ClickHouse)
 
+
+## The code
+
 Before we jump into it, here's the full module, with some minor stylistic tweaks and annotations I've added myself for some additional context:
 
 ```elixir
@@ -379,6 +382,214 @@ TODO: copy code from above with annotations
 
 Here's the GenServer being used in the wild: https://github.com/plausible/analytics/blob/d27dad729904a4b38350259f9c460d8c78047f25/lib/plausible_web/controllers/api/external_controller.ex#L111
 
-As we can see, this controller defines the logic for the `POST /api/event` endpoint.
+As we can see, this controller defines the logic for the `POST /api/event` endpoint. 
+
+TODO: maybe describe how this GenServer is used at the top for context, rather than down here?                 
 
 TODO: how much more of an explanation is necessary?
+
+TODO: maybe it would be better to explain the client APIs first, and work our way from top to bottom?
+
+TODO: use analogy of Redux store: dispatching events and handling them in a reducer (immutable state and all that jazz)
+
+- (In a way, it's similar to how Redux operates. We dispatch "actions" to the Redux store, which handles updating the application state in a "reducer". In Elixir, our "actions" look like `{:insert, event}`; in JavaScript, it would look something like `{action: 'insert', payload: event}`.)
+
+(TODO: include code for basic implementation of a GenServer, see ServerProcess module from book)
+
+`ServerProcess`:
+
+```elixir
+defmodule ServerProcess do
+  def start(cb_module) do
+    spawn(fn ->
+      initial_state = cb_module.init()
+      loop(cb_module, initial_state)
+    end)
+  end
+
+  def call(pid, request) do
+    send(pid, {:call, request, self()})
+
+    receive do
+      {:response, response} -> response
+    end
+  end
+
+  def cast(pid, request) do
+    send(pid, {:cast, request})
+  end
+
+  defp loop(cb_module, state) do
+    receive do
+      {:call, request, caller} ->
+        {:reply, response, new_state} = cb_module.handle_call(request, caller, state)
+
+        send(caller, {:response, response})
+        loop(cb_module, new_state)
+
+      {:cast, request} ->
+        {:noreply, new_state} = cb_module.handle_cast(request, state)
+
+        loop(cb_module, new_state)
+    end
+  end
+end
+```
+
+Annotated module:
+
+```elixir
+defmodule Plausible.Event.WriteBuffer do
+  use GenServer
+  require Logger
+
+  # Flush/save every 5 seconds
+  @flush_interval_ms 5_000
+ 
+  # Allow a maximum of 10,000 events in our buffer list
+  @max_buffer_size 10_000
+
+  ############################################################################
+  # Client APIs
+  ############################################################################
+
+  @doc """
+  Starts a linked GenServer process, passing in the current module 
+  (`__MODULE__` == `Plausible.Event.WriteBuffer`) as both the callback module
+  and the alias/name of the server process for future reference. 
+
+  We also pass in an empty list (`[]`) as the initial value of the internal 
+  state's `buffer` (handled in the `init/1` callback below).
+  """
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, [], name: __MODULE__)
+  end
+
+  @doc """
+  Sends an asynchronous `:insert` message to the current module's GenServer
+  process, which adds the provided `event` to the internal state's `buffer`.
+  """
+  def insert(event) do
+    GenServer.cast(__MODULE__, {:insert, event})
+
+    {:ok, event}
+  end
+
+  @doc """
+  Sends a (synchronous) `:flush` message to the current module's GenServer
+  process, which manually "flushes" all events in the internal state's `buffer`
+  to the database.
+
+  Sets the `timeout` option to `:infinity`, allowing this call to take as long
+  as it needs to complete.
+  """
+  def flush() do
+    GenServer.call(__MODULE__, :flush, :infinity)
+
+    :ok
+  end
+
+  ############################################################################
+  # Server callbacks
+  ############################################################################
+
+  @doc """
+  Sets up the initial state of the GenServer, and traps exits so that we can
+  gracefully handle a process termination in our `terminate/2` callback below.
+  """
+  @impl true
+  def init(buffer) do
+    Process.flag(:trap_exit, true)
+    timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:ok, %{buffer: buffer, timer: timer}}
+  end
+
+  @doc """
+  Callback that handles `:insert` messages passed to `GenServer.cast/2`.
+
+  In this callback, we add the new event to the internal state's `buffer`.
+  If we reach the maximum capacity of the `buffer`, we "flush" it to the database
+  and reset our state. Otherwise, we simply update the internal state with the
+  updated `buffer`.
+  """
+  @impl true
+  def handle_cast({:insert, event}, %{buffer: buffer, timer: timer} = _state) do
+    new_buffer = [event | buffer]
+
+    if length(new_buffer) >= @max_buffer_size do
+      Logger.info("Buffer full, flushing to disk")
+      Process.cancel_timer(timer)
+      do_flush(new_buffer)
+      new_timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+      {:noreply, %{buffer: [], timer: new_timer}}
+    else
+      {:noreply, %{state | buffer: new_buffer}}
+    end
+  end
+
+  @doc """
+  Callback that handles internal `:tick` messages.
+
+  In this callback, we automatically flush whatever is in the `buffer`
+  every 5 seconds (i.e. `@flush_interval_ms`).
+  """
+  @impl true
+  def handle_info(:tick, %{buffer: buffer} = _state) do
+    do_flush(buffer)
+    timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:noreply, %{buffer: [], timer: timer}}
+  end
+
+  @doc """
+  Callback that handles `:flush` messages passed to `GenServer.call/3`.
+
+  In this callback, we handle manually flushing whatever is currently in 
+  the internal state's `buffer` to the database.
+  """
+  @impl true
+  def handle_call(:flush, _from, %{buffer: buffer, timer: timer} = _state) do
+    Process.cancel_timer(timer)
+    do_flush(buffer)
+    new_timer = Process.send_after(self(), :tick, @flush_interval_ms)
+
+    {:reply, nil, %{buffer: [], timer: new_timer}}
+  end
+
+  @doc """
+  Callback that gets invoked when the process is about to shut down.
+
+  In this callback, we make sure to flush whatever is currently in the internal 
+  state's `buffer` to the database before the process terminates.
+  """
+  @impl true
+  def terminate(_reason, %{buffer: buffer} = _state) do
+    Logger.info("Flushing event buffer before shutdown...")
+    do_flush(buffer)
+  end
+
+  ############################################################################
+  # Private/utility methods
+  ############################################################################
+
+  @doc """
+  Perform a "flush" of the events in the `buffer` to the database. By "flush", 
+  we simply mean we do a bulk insertion of the events into ClickHouse (the db).
+  """
+  defp do_flush(buffer) do
+    case buffer do
+      [] ->
+        nil
+
+      events ->
+        Logger.info("Flushing #{length(events)} events")
+        events = Enum.map(events, &(Map.from_struct(&1) |> Map.delete(:__meta__)))
+        Plausible.ClickhouseRepo.insert_all(Plausible.ClickhouseEvent, events)
+    end
+  end
+end
+```
+
+
