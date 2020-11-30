@@ -241,7 +241,7 @@ We're almost done! Let's take a look at the `flush/0` method:
 ```
 
 This is quite similar to what we saw in `insert/1`. The only differences are:
-- `GenServer.call/3`, unlike `GenServer.cast/2`, blocks the process until the callback completes. So if the `:flush` event ends up taking 10 seconds to execute, the `flush/0` method will not return `:ok` until 10 seconds.
+- `GenServer.call/3`, unlike `GenServer.cast/2`, blocks the process until the callback completes. So if the `:flush` event ends up taking 10 seconds to execute, the `flush/0` method will not return `:ok` until 10 seconds have passed.
 - `call/3` takes a third argument, which we see here is `:infinity`. This represents the maximum amount of time we allow the method to take before a timeout error occurs. By default, this is set to `5_000`, or 5 seconds. By passing in `:infinity`, we're allowing the process to take as long as it needs to complete.
 
 Now let's move on to where the core of the logic actually lives: in the GenServer callbacks.
