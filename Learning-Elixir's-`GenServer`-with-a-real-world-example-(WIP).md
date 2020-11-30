@@ -1,4 +1,26 @@
-TODO: intro?
+TODO: figure out a decent intro!
+
+---
+
+I started learning Elixir a few months ago, mostly through hacking on [Papercups](TODO). I'm ashamed to say most of my Elixir education has been through trial and error, figuring things out as I go along. So this past week I decided to take some time off from Papercups to go a bit deeper into Elixir.
+
+In particular, I was itching to learn more about handling concurrency in Elixir. This, of course, led me to GenServers.
+
+Anyone who's moderately familiar with Elixir has probably at least _heard_ of `GenServer`. (If you haven't, that's ok too!) Strictly speaking, it's one of those things you can get away with avoiding for a while, and still be reasonably productive using something like the Phoenix framework.
+
+But it's an incredible useful tool that you can add to your toolbox! There are so many nice things you can do with it. For example, you can:
+- set up recurring tasks to run every few hours
+- create a simple cache, buffer, or rate limiter
+- handle async processes much more easily, with built-in logging and error handling(?)
+- TODO: think of better/more compelling use cases!
+
+--- 
+
+Saša Jurić's talk on "[The Soul of Erlang and Elixir](https://www.youtube.com/watch?v=JvBT4XBdoUE)" was probably what convinced me more than anything else to choose Elixir for our tech stack.
+
+(TODO: connect the talk to his book, _Elixir in Action_)
+
+(Maybe also mention this Stack Overflow comment from Jose, as an example of how simple yet powerful a GenServer can be: https://stackoverflow.com/a/32097971)
 
 ---
 
@@ -18,8 +40,7 @@ At the code level, what this process is doing is essentially:
 - ingesting events via the `insert/1` method
 - adding them to a `buffer` in the process's internal state, represented by a list (i.e. `[]`)
 - "flushing" the buffer every 5 seconds, or if it reaches its capacity of 10,000 events — whichever comes first
-  - where "flushing" means saving all the data to a database (in this case, ClickHouse)
-
+  - where "flushing" means saving all the events in the buffer to a database (in this case, ClickHouse)
 
 ## The code
 
@@ -116,7 +137,108 @@ defmodule Plausible.Event.WriteBuffer do
 end
 ```
 
-The Client APIs are mostly boilerplate, so let's start off with where the core of the logic actually lives: in the GenServer callbacks.
+_Note: If you're able to read the code above and know exactly what's going on, you probably don't need to read any further!_
+
+The client APIs are relatively straightforward, so let's go through those first.
+
+## The GenServer client APIs
+
+When I say the "client APIs", these are the methods I'm talking about:
+
+```elixir
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, [], name: __MODULE__)
+  end
+
+  def insert(event) do
+    GenServer.cast(__MODULE__, {:insert, event})
+
+    {:ok, event}
+  end
+
+  def flush() do
+    GenServer.call(__MODULE__, :flush, :infinity)
+
+    :ok
+  end
+```
+
+Let's break it down!
+
+The most confusing thing going on here is probably the `start_link/1` method — once we understand the code here, the rest should more or less fall into place.
+
+As you might guess, the `start_link/1` method is responsible for, well, starting the GenServer process. All it's doing is calling `start_link/3` on `GenServer` itself, with a few strange arguments:
+
+- `__MODULE__`, which is simply an alias for the module itself (in this case, `Plausible.Event.WriteBuffer`). This first argument passes the `Plausible.Event.WriteBuffer` in as the callback module, so that we can use the server callbacks we implemented above when certain messages are passed to the server process via `GenServer.call` and `GenServer.cast`.
+  - Note that calling `GenServer.start_link(Plausible.Event.WriteBuffer, [], name: Plausible.Event.WriteBuffer)` would result in identical behavior. The main advantage of using `__MODULE__` is if we decide to rename the module, we only have to update it in one place!
+- An empty list (i.e. `[]`) is passed in as the second argument. This is passed to our `init/1` callback as the default `buffer`. We'll take a look at this in more detail below.
+- The last argument is a keyword list of options. Here, we assign the process a name with `name: __MODULE__` (which is the same as `name: Plausible.Event.WriteBuffer`). This allows us to pass messages to the GenServer using the module name (i.e `GenServer.call(__MODULE__, message, timeout)`/`GenServer.cast(__MODULE__, message)`). Otherwise, after starting the GenServer, we would have to keep a reference to its process ID (or "PID", which is returned in the `start_link/1` method), and then pass it in explicitly. (This is a very common practice.)
+
+(GenServer also has a method called simply `start/3`, which takes the same arguments as `start_link/3` — the only difference is that `start_link/3` "links" the GenServer process to the current process, which is useful when we want to start the GenServer as part of a "supervision tree". By starting a process with `start_link` under a `Supervisor`, it allows the application to monitor the process for any errors/crashes, and automatically restart the process if necessary.)
+
+(TODO: should this ^ be in a footnote?)
+
+In practice, this is how the process is started: https://github.com/plausible/analytics/blob/master/lib/plausible/application.ex
+
+Here's the relevant code below:
+
+```elixir
+defmodule Plausible.Application do
+  use Application
+
+  def start(_type, _args) do
+    children = [
+      # ...
+      Plausible.Event.WriteBuffer,
+      # ...
+    ]
+
+    opts = [strategy: :one_for_one, name: Plausible.Supervisor]
+    # ...
+    Supervisor.start_link(children, opts)
+  end
+  
+  # ...
+end
+```
+
+GenServer's `start_link/3` method is what enables us to start the process under this `Supervisor`.
+
+Hopefully at this point, we have a pretty good understanding of what's going on in `Plausible.Event.WriteBuffer.start_link/1`! Now all that's left to cover are the two methods exposed in our client API: `insert/1` and `flush/0`
+
+One last time, here's the `insert/1` method:
+
+```elixir
+  def insert(event) do
+    GenServer.cast(__MODULE__, {:insert, event})
+
+    {:ok, event}
+  end
+```
+
+Here we see that all this is doing is taking an `event` and sending an asynchronous message to our GenServer via the `cast/2` method. (Since we're using `cast/2` here instead of `call/3`, we know that this is a non-blocking call which will return immediately, regardless of what happens in the callback.)
+
+The first argument of `GenServer.cast/2` takes a process ID (i.e. PID) or a registered server name. In this case, we set the name to `__MODULE__` in the 3rd argument of our `GenServer.start_link/3` above, which is why we're using that here. (This is a very common practice with GenServers.)
+
+The second argument is the "message" we want to send, often in the form of a tuple or an atom. Here we're sending `{:insert, event}`, which will be handled in the `handle_cast({:insert, event}, ...)` callback discussed above.
+
+Since we don't wait for a return value, the `insert/1` method just returns an echo of the event that was passed in, in the form of `{:ok, event}`.
+
+We're almost done! Let's take a look at the `flush/0` method:
+
+```elixir
+  def flush() do
+    GenServer.call(__MODULE__, :flush, :infinity)
+
+    :ok
+  end
+```
+
+This is quite similar to what we saw in `insert/1`. The only differences are:
+- `GenServer.call/3`, unlike `GenServer.cast/2`, blocks the process until the callback completes. So if the `:flush` event ends up taking 10 seconds to execute, the `flush/0` method will not return `:ok` until 10 seconds.
+- `call/3` takes a third argument, which we see here is `:infinity`. This represents the maximum amount of time we allow the method to take before a timeout error occurs. By default, this is set to `5_000`, or 5 seconds. By passing in `:infinity`, we're allowing the process to take as long as it needs to complete.
+
+Now let's move on to where the core of the logic actually lives: in the GenServer callbacks.
 
 ## The GenServer callbacks
 
@@ -284,6 +406,8 @@ Here's the method definition from above:
 By trapping exists in the `init/1` callback above, we can ensure that before this GenServer process terminates, we flush anything that's left in our `buffer`. Otherwise, we might end up in a situation where the process is terminated before some of the events in memory don't have a chance to get saved to the database, and would be lost.
 
 ## The GenServer Client APIs
+
+(TODO: should these come before or after the discussion around the server callbacks?)
 
 The APIs exposed to the client are mostly boilerplate, and pretty straightforward:
 
