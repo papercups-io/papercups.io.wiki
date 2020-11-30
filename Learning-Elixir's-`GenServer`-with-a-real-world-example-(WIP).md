@@ -1,3 +1,7 @@
+TODO: intro?
+
+---
+
 I started learning Elixir a few months ago, mostly through hacking on a new project. I've had _Elixir in Action_ on my to-do list for a while, and finally got around to reading it this week.
 
 One of Elixir's most powerful features is its `GenServer` behaviour. (TODO: describe GenServers in more detail)
@@ -592,4 +596,14 @@ defmodule Plausible.Event.WriteBuffer do
 end
 ```
 
+
+Quotes:
+
+> There are two types of requests you can send to a GenServer: calls and casts. Calls are synchronous and the server must send a response back to such requests. While the server computes the response, the client is waiting. Casts are asynchronous: the server won’t send a response back and therefore the client won’t wait for one. Both requests are messages sent to the server, and will be handled in sequence. In the above implementation, we pattern-match on the :create messages, to be handled as cast, and on the :lookup messages, to be handled as call.
+
+> A GenServer is implemented in two parts: the client API and the server callbacks. You can either combine both parts into a single module or you can separate them into a client module and a server module. The client is any process that invokes the client function. The server is always the process identifier or process name that we will explicitly pass as argument to the client API. Here we’ll use a single module for both the server callbacks and the client API.
+
+> [GenServer is] a behaviour module for implementing the server of a client-server relation.
+
+> A GenServer is a process like any other Elixir process and it can be used to keep state, execute code asynchronously and so on. The advantage of using a generic server process (GenServer) implemented using this module is that it will have a standard set of interface functions and include functionality for tracing and error reporting. It will also fit into a supervision tree.
 
