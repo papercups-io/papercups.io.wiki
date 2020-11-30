@@ -36,6 +36,8 @@ To start off, I'm going to go through one of the simpler GenServers in their rep
 
 At a high level, this server allows Plausible to insert large quantities of events into the database in batches, rather than doing an insertion for each individual event. (This seems particularly important for a product like Plausible's, where they are potentially ingesting thousands of events per second!)
 
+Looking through the codebase, we can see that it's used in the [`Api.ExternalController.event/2` method](TODO), which handles the logic for the `POST /api/event` API endpoint.
+
 At the code level, what this process is doing is essentially:
 - ingesting events via the `insert/1` method
 - adding them to a `buffer` in the process's internal state, represented by a list (i.e. `[]`)
