@@ -167,7 +167,7 @@ When I say the "client APIs", these are the methods I'm talking about:
 
 Let's break it down!
 
-### `Plausible.Event.WriteBuffer.start_link/1`
+### The `Plausible.Event.WriteBuffer.start_link/1` method
 
 The most confusing thing going on here is probably the `start_link/1` method — once we understand the code here, the rest should more or less fall into place.
 
@@ -210,7 +210,7 @@ GenServer's `start_link/3` method is what enables us to start the process under 
 
 Hopefully at this point, we have a pretty good understanding of what's going on in `Plausible.Event.WriteBuffer.start_link/1`! Now all that's left to cover are the two methods exposed in our client API: `insert/1` and `flush/0`
 
-### `Plausible.Event.WriteBuffer.insert/1`
+### The `Plausible.Event.WriteBuffer.insert/1` method
 
 One last time, here's the `insert/1` method:
 
@@ -230,7 +230,7 @@ The second argument is the "message" we want to send, often in the form of a tup
 
 Since we don't wait for a return value, the `insert/1` method just returns an echo of the event that was passed in, in the form of `{:ok, event}`.
 
-### `Plausible.Event.WriteBuffer.flush/0`
+### The `Plausible.Event.WriteBuffer.flush/0` method
 
 We're almost done! Let's take a look at the `flush/0` method:
 
