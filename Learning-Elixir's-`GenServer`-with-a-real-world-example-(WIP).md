@@ -739,3 +739,36 @@ Quotes:
 
 > A GenServer is a process like any other Elixir process and it can be used to keep state, execute code asynchronously and so on. The advantage of using a generic server process (GenServer) implemented using this module is that it will have a standard set of interface functions and include functionality for tracing and error reporting. It will also fit into a supervision tree.
 
+
+## Notes
+
+A GenServer holds a "state", which is just a piece of data. This data can be a number, like `1`, or a list, like `[1, 2, 3]`, or a more complex data structure, like a map: `%{foo: "bar", list: [1, 2, 3], flag: true}`, etc.
+
+In this example, our state is a map, with a reference to a timer, and a list to act as a buffer:
+```elixir
+state = %{
+  timer: <timer_reference_id>,
+  buffer: []
+}
+```
+
+When we invoke the `call` function on our GenServer, we're effectively doing:
+```elixir
+GenServer.call(server, :increment)
+
+# Inside the GenServer.call
+send(server, {:call, :increment, self()})
+
+# Inside GenServer.loop
+receive do
+  {:call, request, caller} ->
+    {:reply, response, new_state} = cb_module.handle_call(request, caller, state)
+
+    send(caller, {:response, response})
+  # etc
+end
+```
+
+GenServer example diagram
+![MyAppCounter](https://user-images.githubusercontent.com/5264279/101266071-ca240380-3719-11eb-9d28-025a733d8c98.png)
+
