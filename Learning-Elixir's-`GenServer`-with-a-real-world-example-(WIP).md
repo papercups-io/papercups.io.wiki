@@ -160,7 +160,9 @@ Let's go through each one :)
 
 ### The `init/1` callback
 
-The `init/1` callback is invoked when the GenServer is started, and handles setting the initial state.
+The `init/1` callback is invoked when the GenServer is started, and handles setting the initial internal state of the server process.
+
+<img src="https://user-images.githubusercontent.com/5264279/101527704-5cb3e500-395c-11eb-938a-f2dd7f85616c.png" width="800" />
 
 Here's the method definition from above:
 
@@ -187,6 +189,8 @@ Finally, we store the initial `buffer` (in this case, an empty list, i.e. `[]`) 
 ### The `handle_cast/2` callback
 
 The `handle_cast/2` callback is invoked when `GenServer.cast/2` is called, to handle asynchronous messages.
+
+<img src="https://user-images.githubusercontent.com/5264279/101531247-fa111800-3960-11eb-813e-fac0ab12ee74.png" width="800" />
 
 Here's the method definition from above:
 
@@ -257,6 +261,8 @@ Hooray for pattern matching!
 
 The `handle_call/3` callback is invoked when `GenServer.call/3` is called, to handle synchronous messages. Note that `GenServer.call/3` will block until a reply is received (unless the call times out or nodes are disconnected).
 
+<img src="https://user-images.githubusercontent.com/5264279/101531279-039a8000-3961-11eb-85d2-09c5cdff8e21.png" width="800" />
+
 Here's the method definition from above:
 
 ```elixir
@@ -275,6 +281,9 @@ This code looks quite similar to the logic above, in the `handle_cast/2` callbac
 ### The `handle_info/2` callback
 
 The `handle_info/2` callback is invoked to handle all other messages (i.e. outside of those triggered by `GenServer.call/3` and `GenServer.cast/2`). In our case, we use it to handle messages passed around internally within the GenServer itself.
+
+<img src="https://user-images.githubusercontent.com/5264279/101531266-0006f900-3961-11eb-99bd-8d2ade30bc90.png" width="720" />
+
 
 Here's the method definition from above:
 
@@ -381,7 +390,7 @@ defmodule Plausible.Application do
 end
 ```
 
-GenServer's `start_link/3` method is what enables us to start the process under this `Supervisor`.
+GenServer's `start_link/3` method is what enables us to start the process under this `Supervisor`. (When we include `Plausible.Event.WriteBuffer` amongst the children of the supervisor, its `start_link/3` method is invoked automatically when `Supervisor.start_link/2` is called.)
 
 Hopefully at this point, we have a pretty good understanding of what's going on in `Plausible.Event.WriteBuffer.start_link/1`! Now all that's left to cover are the two methods exposed in our client API: `insert/1` and `flush/0`
 
@@ -421,69 +430,9 @@ This is quite similar to what we saw in `insert/1`. The only differences are:
 - `GenServer.call/3`, unlike `GenServer.cast/2`, blocks the process until the callback completes. So if the `:flush` event ends up taking 10 seconds to execute, the `flush/0` method will not return `:ok` until 10 seconds have passed.
 - `call/3` takes a third argument, which we see here is `:infinity`. This represents the maximum amount of time we allow the method to take before a timeout error occurs. By default, this is set to `5_000`, or 5 seconds. By passing in `:infinity`, we're allowing the process to take as long as it needs to complete.
 
+## Reviewing it all!
+
 Let's take one last look at the full module definition, to double check that we understand everything that's going on. I've added some comments in the code to help out a bit :)
-
-```elixir
-TODO: copy code from above with annotations
-```
-
-Here's the GenServer being used in the wild: https://github.com/plausible/analytics/blob/d27dad729904a4b38350259f9c460d8c78047f25/lib/plausible_web/controllers/api/external_controller.ex#L111
-
-As we can see, this controller defines the logic for the `POST /api/event` endpoint. 
-
-TODO: maybe describe how this GenServer is used at the top for context, rather than down here?                 
-
-TODO: how much more of an explanation is necessary?
-
-TODO: maybe it would be better to explain the client APIs first, and work our way from top to bottom?
-
-TODO: use analogy of Redux store: dispatching events and handling them in a reducer (immutable state and all that jazz)
-
-- (In a way, it's similar to how Redux operates. We dispatch "actions" to the Redux store, which handles updating the application state in a "reducer". In Elixir, our "actions" look like `{:insert, event}`; in JavaScript, it would look something like `{action: 'insert', payload: event}`.)
-
-(TODO: include code for basic implementation of a GenServer, see ServerProcess module from book)
-
-`ServerProcess`:
-
-```elixir
-defmodule ServerProcess do
-  def start(cb_module) do
-    spawn(fn ->
-      initial_state = cb_module.init()
-      loop(cb_module, initial_state)
-    end)
-  end
-
-  def call(pid, request) do
-    send(pid, {:call, request, self()})
-
-    receive do
-      {:response, response} -> response
-    end
-  end
-
-  def cast(pid, request) do
-    send(pid, {:cast, request})
-  end
-
-  defp loop(cb_module, state) do
-    receive do
-      {:call, request, caller} ->
-        {:reply, response, new_state} = cb_module.handle_call(request, caller, state)
-
-        send(caller, {:response, response})
-        loop(cb_module, new_state)
-
-      {:cast, request} ->
-        {:noreply, new_state} = cb_module.handle_cast(request, state)
-
-        loop(cb_module, new_state)
-    end
-  end
-end
-```
-
-Annotated module:
 
 ```elixir
 defmodule Plausible.Event.WriteBuffer do
@@ -639,6 +588,71 @@ defmodule Plausible.Event.WriteBuffer do
 end
 ```
 
+## Footnotes
+
+
+Here's the GenServer being used in the wild: https://github.com/plausible/analytics/blob/d27dad729904a4b38350259f9c460d8c78047f25/lib/plausible_web/controllers/api/external_controller.ex#L111
+
+- Frontend hitting `POST /api/event` endpoint: TODO
+- `/api/event` definition in router: TODO
+- EventController handling incoming requests: TODO
+- Where the GenServer is used: TODO
+
+As we can see, this controller defines the logic for the `POST /api/event` endpoint. 
+
+TODO: maybe describe how this GenServer is used at the top for context, rather than down here?                 
+
+TODO: how much more of an explanation is necessary?
+
+TODO: maybe it would be better to explain the client APIs first, and work our way from top to bottom?
+
+TODO: use analogy of Redux store: dispatching events and handling them in a reducer (immutable state and all that jazz)
+
+- (In a way, it's similar to how Redux operates. We dispatch "actions" to the Redux store, which handles updating the application state in a "reducer". In Elixir, our "actions" look like `{:insert, event}`; in JavaScript, it would look something like `{action: 'insert', payload: event}`.)
+
+(TODO: include code for basic implementation of a GenServer, see ServerProcess module from book)
+
+`ServerProcess`:
+
+```elixir
+defmodule ServerProcess do
+  def start(cb_module) do
+    spawn(fn ->
+      initial_state = cb_module.init()
+      loop(cb_module, initial_state)
+    end)
+  end
+
+  def call(pid, request) do
+    send(pid, {:call, request, self()})
+
+    receive do
+      {:response, response} -> response
+    end
+  end
+
+  def cast(pid, request) do
+    send(pid, {:cast, request})
+  end
+
+  defp loop(cb_module, state) do
+    receive do
+      {:call, request, caller} ->
+        {:reply, response, new_state} = cb_module.handle_call(request, caller, state)
+
+        send(caller, {:response, response})
+        loop(cb_module, new_state)
+
+      {:cast, request} ->
+        {:noreply, new_state} = cb_module.handle_cast(request, state)
+
+        loop(cb_module, new_state)
+    end
+  end
+end
+```
+
+
 
 Quotes:
 
@@ -649,9 +663,6 @@ Quotes:
 > [GenServer is] a behaviour module for implementing the server of a client-server relation.
 
 > A GenServer is a process like any other Elixir process and it can be used to keep state, execute code asynchronously and so on. The advantage of using a generic server process (GenServer) implemented using this module is that it will have a standard set of interface functions and include functionality for tracing and error reporting. It will also fit into a supervision tree.
-
-
-## Notes
 
 A GenServer holds a "state", which is just a piece of data. This data can be a number, like `1`, or a list, like `[1, 2, 3]`, or a more complex data structure, like a map: `%{foo: "bar", list: [1, 2, 3], flag: true}`, etc.
 
@@ -680,6 +691,4 @@ receive do
 end
 ```
 
-GenServer example diagram
-![MyAppCounter](https://user-images.githubusercontent.com/5264279/101266071-ca240380-3719-11eb-9d28-025a733d8c98.png)
 
