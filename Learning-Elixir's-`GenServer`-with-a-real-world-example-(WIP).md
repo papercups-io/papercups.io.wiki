@@ -1,48 +1,35 @@
-TODO: figure out a decent intro!
-
----
-
-I started learning Elixir a few months ago, mostly through hacking on [Papercups](TODO). I'm ashamed to say most of my Elixir education has been through trial and error, figuring things out as I go along. So this past week I decided to take some time off from Papercups to go a bit deeper into Elixir.
+I started learning Elixir a few months ago, mostly through hacking on [Papercups](https://github.com/papercups-io/papercups). I'm ashamed to say most of my Elixir education has been through trial and error, figuring things out as I go along. So this past week I decided to take some time off from Papercups to go a bit deeper into Elixir.
 
 In particular, I was itching to learn more about handling concurrency in Elixir. This, of course, led me to GenServers.
 
-Anyone who's moderately familiar with Elixir has probably at least _heard_ of `GenServer`. (If you haven't, that's ok too!) Strictly speaking, it's one of those things you can get away with avoiding for a while, and still be reasonably productive using something like the Phoenix framework.
+Anyone who's moderately familiar with Elixir has probably at least _heard_ of [`GenServer`](https://hexdocs.pm/elixir/GenServer.html). (If you haven't, that's ok too!) Strictly speaking, it's one of those things you can get away with avoiding for a while, and still be reasonably productive while using something like the Phoenix framework.
 
-But it's an incredible useful tool that you can add to your toolbox! There are so many nice things you can do with it. For example, you can:
-- set up recurring tasks to run every few hours
+But it's an incredible useful feature of the language that you can add to your toolbox! There are so many nice things you can do with it. For example, with GenServers, you can:
 - create a simple cache, buffer, or rate limiter
-- handle async processes much more easily, with built-in logging and error handling(?)
-- TODO: think of better/more compelling use cases!
+- set up recurring tasks to run every few hours (e.g. check out Jose's answer to ["How can I schedule code to run every few hours in Elixir?"](https://stackoverflow.com/a/32097971) on Stack Overflow)
+- handle async processes much more easily, with built-in functionality for tracing, error reporting, and retry logic
 
---- 
+...all without any external dependencies!
 
-Saša Jurić's talk on "[The Soul of Erlang and Elixir](https://www.youtube.com/watch?v=JvBT4XBdoUE)" was probably what convinced me more than anything else to choose Elixir for our tech stack.
+## Finding a good real-world example
 
-(TODO: connect the talk to his book, _Elixir in Action_)
+While learning about GenServers, I found many of the examples to be a bit contrived... a lot of "key-value" stores, shopping lists, and things like that. I wanted to understand how GenServers are being used "out in the wild", so I turned to one of my favorite Elixir open-source repos: https://github.com/plausible/analytics
 
-(Maybe also mention this Stack Overflow comment from Jose, as an example of how simple yet powerful a GenServer can be: https://stackoverflow.com/a/32097971)
+A bit of background: [Plausible](https://plausible.io/) is an open-source analytics platform, with >1000 paying customers. Because they are a real-world production application serving many users, I figured I could learn a lot from diagnosing one of their modules. 🤓 
 
----
+For the sake of this post, I'm going to go through one of the simpler GenServers in their repo: [Plausible.Event.WriteBuffer](https://github.com/plausible/analytics/blob/b724def948d51a0f07a46f5bd2568e84f708d5a2/lib/plausible/event/write_buffer.ex), which can be found at [/lib/plausible/event/write_buffer.ex](https://github.com/plausible/analytics/blob/b724def948d51a0f07a46f5bd2568e84f708d5a2/lib/plausible/event/write_buffer.ex)
 
-I started learning Elixir a few months ago, mostly through hacking on a new project. I've had _Elixir in Action_ on my to-do list for a while, and finally got around to reading it this week.
+### What does it do?
 
-One of Elixir's most powerful features is its `GenServer` behaviour. (TODO: describe GenServers in more detail)
-
-While learning about GenServers, I found many of the examples to be a bit contrived. I wanted to understand how GenServers are being used "out in the wild", so I turned to one of my favorite Elixir open-source repos: plausible/analytics.
-
-To start off, I'm going to go through one of the simpler GenServers in their repo: https://github.com/plausible/analytics/blob/master/lib/plausible/event/write_buffer.ex
-
-(TODO: should we update the links to not point at master, in case things change?)
-
-At a high level, this server allows Plausible to insert large quantities of events into the database in batches, rather than doing an insertion for each individual event. (This seems particularly important for a product like Plausible's, where they are potentially ingesting thousands of events per second!)
-
-Looking through the codebase, we can see that it's used in the [`Api.ExternalController.event/2` method](TODO), which handles the logic for the `POST /api/event` API endpoint.
+At a high level, this GenServer allows Plausible to insert large quantities of events into the database in batches, rather than doing an insertion for each individual event. (This seems particularly important for a product like Plausible's, where they are potentially ingesting thousands of events per second!)
 
 At the code level, what this process is doing is essentially:
 - ingesting events via the `insert/1` method
 - adding them to a `buffer` in the process's internal state, represented by a list (i.e. `[]`)
 - "flushing" the buffer every 5 seconds, or if it reaches its capacity of 10,000 events — whichever comes first
   - where "flushing" means saving all the events in the buffer to a database (in this case, ClickHouse)
+
+(For the full context, let's take a look at the codebase: we can see that the `Plausible.Event.WriteBuffer` GenServer is used in the [`PlausibleWeb.Api.ExternalController.event/2` method](https://github.com/plausible/analytics/blob/b724def948d51a0f07a46f5bd2568e84f708d5a2/lib/plausible_web/controllers/api/external_controller.ex#L111), which handles the logic for the [`POST /api/event`](https://github.com/plausible/analytics/blob/b724def948d51a0f07a46f5bd2568e84f708d5a2/lib/plausible_web/router.ex#L62-L65) API endpoint, which in turn gets called from their [JavaScript tracking snippet](https://github.com/plausible/analytics/blob/b724def948d51a0f07a46f5bd2568e84f708d5a2/tracker/src/plausible.js#L32).)
 
 ## The code
 
@@ -139,11 +126,9 @@ defmodule Plausible.Event.WriteBuffer do
 end
 ```
 
-_Note: If you're able to read the code above and know exactly what's going on, you probably don't need to read any further!_
+_Note: If you're able to read the code above and know **exactly** what's going on at every step, you probably don't need to read any further!_
 
-The client APIs are relatively straightforward, so let's go through those first.
-
-Now let's move on to where the core of the logic actually lives: in the GenServer callbacks.
+Let's start off where the core of the logic actually lives: in the GenServer callbacks.
 
 ## The GenServer callbacks
 
@@ -156,7 +141,7 @@ The callbacks implemented in this particular module are:
   - e.g. messages/events handled internally within the GenServer
 - `terminate/2` - invoked when the GenServer is about to exit
 
-Let's go through each one :)
+Let's go through each one! 🚀 
 
 ### The `init/1` callback
 
@@ -239,9 +224,9 @@ Let's take a quick look at the `do_flush/1` method to see what's going on there:
   end
 ```
 
-This method is just standard Elixir. All it's doing is taking the events in the buffer, formatting them into plain maps (rather than structs), and then persisting them to the database (ClickHouse). (If we wanted a slightly more explicit name for this method, we could call it something like `save_to_clickhouse/1` instead.) 
+This method is just standard Elixir. All it's doing is taking the events in the buffer, formatting them into plain maps (rather than structs), and then persisting them to the database ([ClickHouse](https://clickhouse.tech/)). (If we wanted a slightly more explicit name for this method, we could call it something like `save_to_clickhouse/1` instead.) 
 
-(TODO: add the code below as a footnote?)
+[//]: # (TODO: add the code below as a footnote?)
 
 Note that if we wanted to save some whitespace, this could also be written like:
 
@@ -305,7 +290,7 @@ It does this by recursively calling itself with `Process.send_after(self(), :tic
 
 This callback is invoked when the server is about to exit, and can handle any clean-up tasks.
 
-(Note: If part of a supervision tree, a GenServer will receive an exit signal when the tree is shutting down.)
+[//]: # (Note: If part of a supervision tree, a GenServer will receive an exit signal when the tree is shutting down.)
 
 Here's the method definition from above:
 
@@ -320,8 +305,6 @@ Here's the method definition from above:
 By trapping exists in the `init/1` callback above, we can ensure that before this GenServer process terminates, we flush anything that's left in our `buffer`. Otherwise, we might end up in a situation where the process is terminated before some of the events in memory don't have a chance to get saved to the database, and would be lost.
 
 ## The GenServer Client APIs
-
-(TODO: should these come before or after the discussion around the server callbacks?)
 
 The APIs exposed to the client are mostly boilerplate, and pretty straightforward:
 
@@ -347,7 +330,7 @@ Let's break it down!
 
 #### `Plausible.Event.WriteBuffer.start_link/1`
 
-The most confusing thing going on here is probably the `start_link/1` method — once we understand the code here, the rest should more or less fall into place.
+This is probably the least intuitive of the three methods above — once we understand the code here, the rest should more or less fall into place.
 
 ```elixir
   def start_link(_opts) do
@@ -364,9 +347,9 @@ As you might guess, the `start_link/1` method is responsible for, well, starting
 
 (GenServer also has a method called simply `start/3`, which takes the same arguments as `start_link/3` — the only difference is that `start_link/3` "links" the GenServer process to the current process, which is useful when we want to start the GenServer as part of a "supervision tree". By starting a process with `start_link` under a `Supervisor`, it allows the application to monitor the process for any errors/crashes, and automatically restart the process if necessary.)
 
-(TODO: should this ^ be in a footnote?)
+[//]: # (TODO: should this ^ be in a footnote?)
 
-In practice, this is how the process is started: https://github.com/plausible/analytics/blob/master/lib/plausible/application.ex
+In practice, this is where the process is started: https://github.com/plausible/analytics/blob/master/lib/plausible/application.ex
 
 Here's the relevant code below:
 
@@ -430,9 +413,9 @@ This is quite similar to what we saw in `insert/1`. The only differences are:
 - `GenServer.call/3`, unlike `GenServer.cast/2`, blocks the process until the callback completes. So if the `:flush` event ends up taking 10 seconds to execute, the `flush/0` method will not return `:ok` until 10 seconds have passed.
 - `call/3` takes a third argument, which we see here is `:infinity`. This represents the maximum amount of time we allow the method to take before a timeout error occurs. By default, this is set to `5_000`, or 5 seconds. By passing in `:infinity`, we're allowing the process to take as long as it needs to complete.
 
-## Reviewing it all!
+## Reviewing it all
 
-Let's take one last look at the full module definition, to double check that we understand everything that's going on. I've added some comments in the code to help out a bit :)
+Let's take one last look at the full module definition, to double check that we understand everything that's going on. I've added some comments in the code to help out a bit. 😉 
 
 ```elixir
 defmodule Plausible.Event.WriteBuffer do
